@@ -37,6 +37,12 @@ services.pi = {
     # container.
     publicHost = "192.168.0.1:${toString port}";
 
+    # Name of the Pi this instance runs (`pi-roam server --pi <name>`);
+    # null (the default) runs the default Pi, named `default`. Only needed
+    # for instances over different host paths; instances sharing one host
+    # user must have distinct names (an assertion enforces this), e.g.:
+    # piName = "work";
+
     # Any further host directories to mount, e.g. a host git config.
     bindMounts = [
       {

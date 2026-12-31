@@ -105,6 +105,13 @@ let
     }
   ];
 
+  # The Pi name an instance runs: `piName` when set, else the default Pi,
+  # which Pi Roam names `default`. Pi Roam keeps each Pi's own files under a
+  # subdirectory named after the Pi (`~/.config/pi/server/<name>`,
+  # `~/.local/share/pi/pis/<name>`, …), so two instances of one user may
+  # share the mounted host dirs as long as their Pi names differ.
+  effectivePiName = inst: if inst.piName != null then inst.piName else "default";
+
   # Effective host path for one Pi directory. `piDirs` is an attrsOf, so an
   # absent key (the default) falls back to the user's standard path under their
   # home, while an explicitly-set key wins: a string mounts that host path and
@@ -211,6 +218,11 @@ let
           "--host 0.0.0.0 --public-host ${lib.escapeShellArg inst.publicHost}"
         else
           "";
+
+      # `--pi <name>` names the Pi the server runs; without it the server
+      # runs the default Pi (`default`). Set piName to run more than one Pi
+      # over the same mounted host dirs (same user) without collision.
+      roamPiArgs = if inst.piName != null then "--pi ${lib.escapeShellArg inst.piName}" else "";
     in
     lib.nameValuePair "pi-${name}" {
       privateNetwork = true;
@@ -294,7 +306,7 @@ let
           environment.PATH = lib.mkForce "/run/wrappers/bin:/run/current-system/sw/bin:/run/current-system/sw/sbin";
           serviceConfig = {
             User = "pi";
-            ExecStart = "${piRoam}/bin/pi-roam server --port 8799 ${roamListenArgs}";
+            ExecStart = "${piRoam}/bin/pi-roam server --port 8799 ${roamPiArgs} ${roamListenArgs}";
             Restart = "on-failure";
           };
         };
@@ -307,6 +319,34 @@ let
   # --- Assertion helpers -------------------------------------------------
   ports = map (n: cfg.instances.${n}.port) instanceNames;
   duplicatePorts = (lib.length ports) != (lib.length (lib.unique ports));
+
+  # Pi identity collisions: two instances sharing the resolved host path of
+  # a Pi Roam directory (config or data) *and* the same effective Pi name
+  # would run as one Pi over the same files – the same `server/<name>`
+  # config, and the same data dir with its `server.sock` – fighting over
+  # both. The per-user CLI dirs (`~/.pi`, `~/.agents`) are not partitioned
+  # by Pi name, but sharing them is fine: that is what two shells of one
+  # user do too.
+  piDirPath = inst: key: piDirHostPath inst (lib.findFirst (s: s.key == key) null piDirSpecs);
+  collidingPiNames =
+    let
+      identities = lib.mapAttrsToList (name: inst: {
+        inherit name;
+        pi = effectivePiName inst;
+      }) cfg.instances;
+      # An identity pair per (directory, name): two equal entries mean two
+      # instances run the same Pi name over the same host path.
+      pairs = lib.flatten (
+        map (key: lib.map ({ name, pi }: { inherit name key pi; }) identities) [
+          "config"
+          "data"
+        ]
+      );
+      entry = p: "${p.key}:${piDirPath cfg.instances.${p.name} p.key}:${p.pi}";
+      strings = map entry pairs;
+    in
+    lib.unique (lib.filter (s: (lib.length (lib.filter (x: x == s) strings)) > 1) strings);
+  duplicatePiNames = collidingPiNames != [ ];
 
   piDirContainerPaths = map (s: s.containerPath) piDirSpecs;
 
@@ -334,6 +374,21 @@ let
             Name of the host user whose identity this instance uses. The
             container's `pi` user gets this user's UID and primary group, and
             the Pi directory defaults are derived from this user's home.
+          '';
+        };
+
+        piName = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = ''
+            Name of the Pi this instance runs, passed to the server as
+            `pi-roam server --pi <name>`. null (the default) runs the default
+            Pi, which Pi Roam names `default`. Pi Roam keeps each Pi's files
+            under a subdirectory of the config/data directories named after
+            the Pi (`~/.config/pi/server/<name>`,
+            `~/.local/share/pi/pis/<name>`, …), so instances sharing a host
+            user (and thus the same mounted Pi dirs) need distinct `piName`s;
+            instances over different host paths do not.
           '';
         };
 
@@ -527,6 +582,16 @@ in
       {
         assertion = !duplicatePorts;
         message = "services.pi: the `port` of every instance must be unique, but there are duplicates.";
+      }
+      {
+        assertion = !duplicatePiNames;
+        message = ''
+          services.pi: two instances resolve the same host path for a Pi Roam
+          directory (config/data) and run the same Pi name, so they would share
+          one Pi's files (${lib.concatStringsSep ", " collidingPiNames}).
+          Give one of them its own `piName`, or point their `piDirs` at
+          different host paths.
+        '';
       }
       {
         assertion = instanceMountCollisions == { };
