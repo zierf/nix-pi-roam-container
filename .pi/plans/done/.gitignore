@@ -1,0 +1,4 @@
+# Placeholder so git keeps this folder; rules can be extended here if needed.
+# Archive contents stay local and out of the repo:
+*
+!.gitignore
